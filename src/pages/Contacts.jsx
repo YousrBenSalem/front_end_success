@@ -91,7 +91,7 @@ const Contacts = () => {
                     lastName: row['Last Name'] || row['lastname'] || '',
                     mobile: formatPhoneNumber(row['Mobile'] || row['phone'] || ''),
                     companyName: row['Company Name'] || row['company'] || '',
-                    email: row['Email Address'] || row['email'] || '',
+                    email: row['Email Address'] || row['email'] || undefined,
                 })).filter(c => c.firstName && c.mobile); // Basic validation
 
                 const skippedCount = rawDataLen - mappedData.length;
@@ -126,6 +126,8 @@ const Contacts = () => {
     const [searchTerm, setSearchTerm] = useState('');
     const [debouncedSearch, setDebouncedSearch] = useState('');
     const [searchField, setSearchField] = useState('all'); // Added state
+    const [groupFilter, setGroupFilter] = useState(''); // NEW
+    const [availableGroups, setAvailableGroups] = useState([]); // NEW
 
     // Debounce search term
     useEffect(() => {
@@ -167,7 +169,8 @@ const Contacts = () => {
                 searchField === 'all' ? '' : searchField,
                 startDate,
                 endDate,
-                optOutFilter ? 'true' : '' // Pass optOut filter if backend supports it or filter locally
+                optOutFilter ? 'true' : '', // Pass optOut filter if backend supports it or filter locally
+                groupFilter // NEW
             );
             // Handling the new response structure { data, total, page, limit, totalPages }
             // Check if response.data exists (axios wrapper) or if response is the data
@@ -186,7 +189,19 @@ const Contacts = () => {
 
     useEffect(() => {
         fetchContacts();
-    }, [page, limit, debouncedSearch, searchField, optOutFilter]);
+    }, [page, limit, debouncedSearch, searchField, optOutFilter, groupFilter]);
+
+    useEffect(() => {
+        const fetchGroups = async () => {
+            try {
+                const response = await contactService.getGroups();
+                setAvailableGroups(response.data?.data || response.data || []);
+            } catch (e) {
+                console.error("Failed to fetch groups", e);
+            }
+        };
+        fetchGroups();
+    }, [showAddModal, showEditModal]);
 
     const applyFilters = () => {
         setPage(1);
@@ -198,6 +213,7 @@ const Contacts = () => {
         setStartDate('');
         setEndDate('');
         setOptOutFilter(false);
+        setGroupFilter('');
         setPage(1);
         fetchContacts(); // Fetch with empty dates
         setShowFilter(false);
@@ -214,6 +230,19 @@ const Contacts = () => {
         } catch (error) {
             console.error(error);
             toast.error('Failed to delete contact');
+        }
+    };
+
+    const handleBulkDelete = async () => {
+        if (!window.confirm(`Are you sure you want to delete ${selectedContacts.length} contacts?`)) return;
+        try {
+            await contactService.removeBulk(selectedContacts);
+            toast.success(`${selectedContacts.length} contacts deleted`);
+            setSelectedContacts([]);
+            fetchContacts();
+        } catch (error) {
+            console.error(error);
+            toast.error('Failed to delete selected contacts');
         }
     };
 
@@ -262,6 +291,35 @@ const Contacts = () => {
                 totalCount: totalContacts
             }
         });
+    };
+
+    const handleExport = async () => {
+        try {
+            const response = await contactService.getAll(1, 10000, debouncedSearch, searchField === 'all' ? '' : searchField, startDate, endDate, optOutFilter ? 'true' : '', groupFilter);
+            const allMatch = response.data?.data || response.data || [];
+            if(allMatch.length === 0) return toast.error('No contacts to export');
+            
+            const exportData = allMatch.map(c => ({
+                'First Name': c.firstName,
+                'Last Name': c.lastName,
+                'Email Address': c.email || '',
+                'Mobile': c.mobile,
+                'Company Name': c.companyName || '',
+                'Group': c.group || '',
+                'Opt Out': c.optOut ? 'Yes' : 'No',
+                'Opt Out Reason': c.optOutReason || '',
+                'Date Created': new Date(c.createdAt).toLocaleDateString()
+            }));
+
+            const ws = XLSX.utils.json_to_sheet(exportData);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, "Contacts");
+            XLSX.writeFile(wb, "Contacts_Export.xlsx");
+            toast.success('Contacts exported successfully!');
+        } catch (error) {
+            console.error('Export failed', error);
+            toast.error('Failed to export contacts');
+        }
     };
 
 
@@ -329,6 +387,19 @@ const Contacts = () => {
                                             className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-primary-500"
                                         />
                                     </div>
+                                    <div>
+                                        <label className="mb-1 block text-xs font-medium text-slate-500">Group</label>
+                                        <select
+                                            value={groupFilter}
+                                            onChange={(e) => setGroupFilter(e.target.value)}
+                                            className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-primary-500 bg-white"
+                                        >
+                                            <option value="">All Groups</option>
+                                            {availableGroups.map((g, i) => (
+                                                <option key={i} value={g}>{g}</option>
+                                            ))}
+                                        </select>
+                                    </div>
                                     <div className="flex items-center gap-2 py-2">
                                         <input
                                             type="checkbox"
@@ -359,6 +430,14 @@ const Contacts = () => {
                             </div>
                         )}
                     </div>
+
+                    <button
+                        onClick={handleExport}
+                        className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                        <Download className="h-4 w-4" />
+                        Export
+                    </button>
 
                     <button
                         onClick={() => setShowAddModal(true)}
@@ -423,6 +502,7 @@ const Contacts = () => {
                                 <th className="px-6 py-4 font-medium">Name</th>
                                 <th className="px-6 py-4 font-medium">Company</th>
                                 <th className="px-6 py-4 font-medium">Email</th>
+                                <th className="px-6 py-4 font-medium">Group</th>
                                 <th className="px-6 py-4 font-medium">Mobile</th>
                                 <th className="px-6 py-4 font-medium flex items-center gap-1">
                                     Date Created
@@ -473,6 +553,13 @@ const Contacts = () => {
                                         </td>
                                         <td className="px-6 py-4 text-slate-500">{contact.companyName || '-'}</td>
                                         <td className="px-6 py-4 text-slate-500">{contact.email}</td>
+                                        <td className="px-6 py-4 text-slate-500">
+                                            {contact.group ? (
+                                                <span className="inline-flex items-center rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700 ring-1 ring-inset ring-blue-700/10">
+                                                    {contact.group}
+                                                </span>
+                                            ) : '-'}
+                                        </td>
                                         <td className="px-6 py-4 text-slate-500">{contact.mobile}</td>
                                         <td className="px-6 py-4 text-slate-500 text-xs">
                                             {formatDate(contact.createdAt)}
@@ -529,6 +616,13 @@ const Contacts = () => {
                         <span className="text-sm font-medium text-white">Contacts selected</span>
                     </div>
                     <div className="flex items-center gap-4">
+                        <button
+                            onClick={handleBulkDelete}
+                            className="flex items-center gap-2 rounded-lg bg-red-600/20 text-red-500 hover:bg-red-600 hover:text-white px-4 py-2 text-sm font-semibold transition-all active:scale-95"
+                        >
+                            <Trash2 className="h-4 w-4" />
+                            <span>Delete</span>
+                        </button>
                         <button
                             onClick={() => setSelectedContacts([])}
                             className="text-sm font-medium text-slate-400 hover:text-white transition-colors"
@@ -587,7 +681,7 @@ const ContactModal = ({ isOpen, onClose, onSuccess, mode = 'add', initialData = 
     const [activeTab, setActiveTab] = useState('upload');
     const [isLoading, setIsLoading] = useState(false);
     const [formData, setFormData] = useState({
-        firstName: '', lastName: '', companyName: '', email: '', mobile: '', optOut: false, optOutReason: ''
+        firstName: '', lastName: '', companyName: '', email: '', mobile: '', optOut: false, optOutReason: '', group: ''
     });
 
     useEffect(() => {
@@ -599,7 +693,8 @@ const ContactModal = ({ isOpen, onClose, onSuccess, mode = 'add', initialData = 
                 email: initialData.email || '',
                 mobile: initialData.mobile || '',
                 optOut: initialData.optOut || false,
-                optOutReason: initialData.optOutReason || ''
+                optOutReason: initialData.optOutReason || '',
+                group: initialData.group || ''
             });
             setActiveTab('manual'); // Edit is always manual
         }
@@ -616,6 +711,7 @@ const ContactModal = ({ isOpen, onClose, onSuccess, mode = 'add', initialData = 
             ...formData,
             mobile: formatPhoneNumber(formData.mobile)
         };
+        if (!payload.email) delete payload.email;
 
         try {
             if (mode === 'edit') {
@@ -657,7 +753,7 @@ const ContactModal = ({ isOpen, onClose, onSuccess, mode = 'add', initialData = 
                     lastName: row['Last Name'] || row['lastname'] || '',
                     mobile: formatPhoneNumber(row['Mobile'] || row['phone'] || ''),
                     companyName: row['Company Name'] || row['company'] || '',
-                    email: row['Email Address'] || row['email'] || '',
+                    email: row['Email Address'] || row['email'] || undefined,
                 })).filter(c => c.firstName && c.mobile);
 
                 const response = await contactService.createBulk(mappedData);
@@ -729,7 +825,11 @@ const ContactModal = ({ isOpen, onClose, onSuccess, mode = 'add', initialData = 
                             </div>
                             <div>
                                 <label className="mb-1.5 block text-sm font-medium text-slate-700">Email Address</label>
-                                <input name="email" value={formData.email} onChange={handleInputChange} required type="email" className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500" />
+                                <input name="email" value={formData.email} onChange={handleInputChange} type="email" className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500" />
+                            </div>
+                            <div>
+                                <label className="mb-1.5 block text-sm font-medium text-slate-700">Group (Optional)</label>
+                                <input name="group" value={formData.group} onChange={handleInputChange} type="text" placeholder="e.g. VIP, Prospects" className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500" />
                             </div>
                             <div className="flex items-center gap-4 p-4 rounded-xl bg-slate-50 border border-slate-100">
                                 <div className="flex items-center gap-2">
